@@ -44,20 +44,44 @@ def running(name):
 
 
 def main():
+    if sys.platform == "win32":
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p)
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        mutex = kernel32.CreateMutexW(None, False, "Local\\LogBookFafarAgent")
+        if not mutex:
+            raise ctypes.WinError(ctypes.get_last_error())
+        if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+            return
     parser = argparse.ArgumentParser()
-    parser.add_argument("--process", required=True, help="Nome exato do processo monitorado")
+    parser.add_argument("--process", help="Nome exato do processo monitorado")
     parser.add_argument("--url", default=os.environ.get("LOGBOOK_API_URL"))
+    parser.add_argument("--config", help="Arquivo JSON de configuração")
     args = parser.parse_args()
+    config = {}
+    if args.config:
+        with open(args.config, encoding="utf-8") as config_file:
+            config = json.load(config_file)
+    process_name = args.process or config.get("process")
+    if not process_name:
+        parser.error("informe --process ou um arquivo --config com process")
+    url = args.url or config.get("url")
+    token = os.environ.get("LOGBOOK_API_TOKEN") or config.get("token")
     storage = Storage(database_path())
     observed = False
     last_sync = 0
     while True:
-        current = running(args.process)
+        current = running(process_name)
         if observed and not current:
-            subprocess.Popen([sys.executable, os.path.join(os.path.dirname(__file__), "logbook.py"), "form", "--trigger", "process_exit"])
+            if getattr(sys, "frozen", False):
+                command = [os.path.join(os.path.dirname(sys.executable), "logbook.exe")]
+            else:
+                command = [sys.executable, os.path.join(os.path.dirname(__file__), "logbook.py")]
+            subprocess.Popen(command + ["form", "--trigger", "process_exit"])
         observed = current
         if time.monotonic() - last_sync >= 30:
-            synchronize(storage, args.url, os.environ.get("LOGBOOK_API_TOKEN"))
+            synchronize(storage, url, token)
             last_sync = time.monotonic()
         time.sleep(2)
 
